@@ -121,6 +121,10 @@ In print, JSON, and RPC sessions, an unapproved project server or script tool is
 
 A script that opens interactive sessions nobody is watching, for example one Pi per new git worktree, can start Pi with `--mcp-project-servers allow`. That process then starts unapproved project servers and loads unapproved project script tools without asking, in every session mode, but only while Pi reports the project as trusted; nothing is saved to the approval store. Use it only for folders whose project config you control: Pi treats a folder that has a `.mcp.json` and no `.pi` resources as trusted without asking, so the flag runs whatever that file defines. Typing `pi` without the flag keeps the approval prompt.
 
+In a subagent TUI (`PI_SUBAGENT_ID` is nonempty), the adapter skips unapproved project servers without asking, even with `--mcp-project-servers allow` or `settings.projectServers: "allow"`.
+Approve the server in the main session, then reload the subagent to use the same definition in the trusted project.
+This exception does not change script or tool approvals.
+
 ## Check servers from a shell
 
 `pi-mcp-adapter doctor` loads the config a session in the current directory would (including Pi's own `mcp.json` files when `pi --version` reports 0.99 or later), gives each enabled server 15 seconds to connect and list its tools, and prints one line per server: name, state (`ok`, `failed`, `needs-auth`, `blocked`, or `disabled`), tool count, and the error or a hint. Secret commands (`!command` values) run with their own timeouts. `--json` prints the same report as a JSON array. It exits 1 when an enabled server fails or needs a sign-in; blocked and disabled servers don't count.

@@ -117,7 +117,14 @@ export default function pluginHost(pi) {
 
 Cross-extension registration uses Pi's shared event bus and does not require a runtime import from `pi-mcp-adapter`. Emit during `session_start` or later so the adapter listener is installed. The adapter writes `request.result` synchronously; the first adapter listener to respond wins.
 
-Runtime registrations are session scoped and never written to config files. Duplicate server names fail closed against configured servers and other registrations. Registered servers use the normal lazy connection, OAuth, approval, and shutdown behavior, but they get no direct tools, and their tools become visible at the next tool sync. On Pi 0.99 and later, their cached tools are Pi deferred tools like every other server's (see [codemode and tool_search](tools.md#codemode-and-tool_search)). To change a definition, dispose the registration and register again.
+Runtime registrations are session scoped and never written to config files.
+If a configured server or an earlier registration already holds the name, the adapter leaves it in place.
+The event returns an `Error` in `request.result.error` with `code: "MCP_SERVER_ALREADY_REGISTERED"` and `serverName` equal to the requested name.
+The adapter's `registerMcpServer()` helper throws the same error.
+
+Registered servers use the normal lazy connection, OAuth, approval, and shutdown behavior, but they get no direct tools, and their tools become visible at the next tool sync.
+On Pi 0.99 and later, their cached tools are Pi deferred tools like every other server's (see [codemode and tool_search](tools.md#codemode-and-tool_search)).
+To change a definition, dispose the registration and register again.
 
 ## Runtime tool calls from other extensions
 

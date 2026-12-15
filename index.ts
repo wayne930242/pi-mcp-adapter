@@ -141,6 +141,13 @@ export type McpRuntimeRegistrationResult =
   | { ok: true; registration: McpServerRegistration }
   | { ok: false; error: Error };
 
+function serverAlreadyRegistered(serverName: string): Error {
+  return Object.assign(new Error(`MCP server "${serverName}" is already registered`), {
+    code: "MCP_SERVER_ALREADY_REGISTERED",
+    serverName,
+  });
+}
+
 export interface McpRuntimeRegistrationRequest {
   version: typeof MCP_RUNTIME_REGISTER_VERSION;
   name: string;
@@ -1196,7 +1203,7 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
     }
     const effective = state?.config ?? earlyConfig;
     if (runtimeServers.has(name) || Object.hasOwn(effective.mcpServers, name)) {
-      throw new Error(`MCP server "${name}" is already registered`);
+      throw serverAlreadyRegistered(name);
     }
     // Runtime-registered servers are proxy-tool-only: direct tools are frozen
     // at startup and must not be rebuilt for late registrations.
@@ -1264,7 +1271,7 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
   // A Pi registration the adapter hasn't applied yet, such as one made during load, came first.
   const registerAdapterServer = (name: string, definition: ServerEntry): McpServerRegistration => {
     if (piSupportsMcp(pi) && !piServers.has(name) && pi.getMcpServers().some((server) => server.name === name)) {
-      throw new Error(`MCP server "${name}" is already registered`);
+      throw serverAlreadyRegistered(name);
     }
     const registration = registerRuntimeServer(name, definition);
     return {

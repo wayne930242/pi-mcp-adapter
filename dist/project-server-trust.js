@@ -16,6 +16,8 @@ export function describeProjectServerBlock(reason) {
         case "untrusted":
             return "blocked by project trust — trust the project to review and approve this server";
         case "approval-required":
+            if (process.env.PI_SUBAGENT_ID)
+                return "blocked: project server approval required — approve it in the main session of a trusted project";
             return "blocked: project server approval required — approve it in a trusted interactive session or set user-global settings.projectServers to \"allow\"";
         case "denied":
             return "blocked: project server approval denied — reload in a trusted interactive session to approve it";
@@ -234,6 +236,8 @@ export async function applyProjectServerTrust(loaded, ctx, options = {}) {
     // RPC sessions also have a UI, but Pi reads RPC input only after session_start, so a dialog here never resolves.
     const interactive = ctx.hasUI && ctx.mode === "tui";
     const allowUnapproved = options.allowUnapproved === true || (!interactive && loaded.projectServerPolicy === "allow");
+    // A child TUI can reuse server approvals, but neither prompt nor inherit a blanket grant.
+    const childTui = ctx.mode === "tui" && Boolean(process.env.PI_SUBAGENT_ID);
     const projectRoot = projectApprovalScope(ctx.cwd);
     const approvals = loadApprovals();
     for (const [name, source] of loaded.projectServers) {
@@ -241,13 +245,13 @@ export async function applyProjectServerTrust(loaded, ctx, options = {}) {
         if (!definition || isServerDisabled(definition))
             continue;
         const approved = isApproved(approvals, projectRoot, name, definition);
-        if (projectTrusted && (approved || allowUnapproved))
+        if (projectTrusted && (approved || (!childTui && allowUnapproved)))
             continue;
         let reason;
         if (!projectTrusted) {
             reason = "untrusted";
         }
-        else if (!interactive) {
+        else if (!interactive || childTui) {
             reason = "approval-required";
         }
         else if (await ctx.ui.select(`Allow project MCP server “${name}”?\nProject config: ${source.path}\nEndpoint: ${describeServer(definition)}\n\nThis server can run local commands or make network requests with your user permissions.`, PROJECT_SERVER_CHOICES) === ALLOW_PROJECT_SERVER) {
