@@ -180,6 +180,32 @@ describe("project MCP server trust", () => {
     expect(untrusted.blockedServers.get("kept")?.reason).toBe("untrusted");
   });
 
+  it("frees only project-only names in the child session, not overrides of global or disabled entries", async () => {
+    vi.stubEnv("PI_SUBAGENT_ID", "child");
+    const agent = join(home, ".pi", "agent");
+    writeJson(join(agent, "mcp-adapter.json"), {
+      imports: ["opencode"],
+      mcpServers: { mixed: { command: "global" }, disabled: { command: "off", disabled: true } },
+    });
+    writeJson(join(agent, "mcp.json"), { mcpServers: { pi: { command: "off", enabled: false } } });
+    writeJson(join(cwd, ".pi", "mcp.json"), { mcpServers: { pi: { command: "project" } } });
+    writeJson(join(home, ".config", "opencode", "opencode.json"), { mcp: { host: { type: "local", command: ["home"] } } });
+    writeJson(join(cwd, "opencode.json"), { mcp: {
+      host: { command: ["project"] }, localHost: { type: "local", command: ["project"] },
+    } });
+    writeJson(join(cwd, ".mcp.json"), { mcpServers: {
+      local: { command: "local" }, mixed: { args: ["project"] }, disabled: { disabled: false }, off: { disabled: true },
+    } });
+    const { config, trust } = await load();
+    config.setPiMcpConfigEnabled(true);
+    const loaded = config.loadMcpConfig(undefined, cwd);
+    const session = await trust.applyProjectServerTrustToConfig(loaded, context({ hasUI: true, mode: "tui" }), { allowUnapproved: true });
+    expect(Object.keys(session.config.mcpServers).sort()).toEqual(["disabled", "host", "mixed", "off", "pi"]);
+    expect(Object.values(session.config.mcpServers).every(entry => entry.disabled)).toBe(true);
+    expect([...session.blockedServers.keys()].sort()).toEqual(["disabled", "host", "mixed", "pi"]);
+    expect(loaded.mcpServers.local).toEqual({ command: "local" });
+  });
+
   it.skipIf(!caseInsensitiveFs)("keeps an approval when the same project folder is opened with different casing", async () => {
     writeJson(join(cwd, ".mcp.json"), { mcpServers: { local: { command: "node", args: ["one.js"] } } });
     const differentlyCased = join(root, "PROJECT");
