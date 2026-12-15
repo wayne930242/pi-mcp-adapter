@@ -159,6 +159,108 @@ describe("load-time initialization with project server overrides", () => {
     }
   });
 
+  async function childWithProjectCopy() {
+    vi.stubEnv("PI_SUBAGENT_ID", "child");
+    const agent = join(root, "home", ".pi", "agent");
+    writeJson(join(agent, "mcp-adapter.json"), { mcpServers: {} });
+    writeJson(join(cwd, ".pi", "mcp-adapter.json"), { mcpServers: {} });
+    const project = { command: "project-copy", env: { SOURCE: "project" }, lifecycle: "eager", directTools: true } as const;
+    writeJson(join(cwd, ".mcp.json"), { mcpServers: { local: project } });
+    const { default: adapter, registerMcpServer, getRuntimeMcpServerSnapshot, MCP_STATUS_EVENT } = await import("../index.ts");
+    const { handlers, api } = createPi();
+    const status = vi.fn();
+    api.events.on(MCP_STATUS_EVENT, status);
+    const ui = { select: vi.fn(async () => "Allow"), confirm: vi.fn(), notify: vi.fn(), setStatus: vi.fn() };
+    const ctx = { cwd, hasUI: true, mode: "tui", isProjectTrusted: () => true, modelRegistry: {}, ui };
+    adapter(api);
+    const layer = { command: "trusted-layer", args: ["own"] };
+    const request = { pi: api, name: "local" };
+    return {
+      api, ctx, ui, status, project, layer, store: join(agent, "mcp-project-approvals.json"),
+      register: () => registerMcpServer({ ...request, definition: layer }),
+      snapshot: () => getRuntimeMcpServerSnapshot(request),
+      async start(reason: "startup" | "reload") {
+        await handlers.get("session_start")?.({ type: "session_start", reason }, ctx);
+        // A missing protocol target waits for initialization without connecting.
+        await expect(testProtocolSession(api, "missing")).rejects.toThrow("not configured or enabled");
+      },
+      shutdown: () => handlers.get("session_shutdown")?.({ type: "session_shutdown" }),
+    };
+  }
+
+  it.each(["early", "late"])("keeps an independent %s registration across child TUI reload without project attributes", async timing => {
+    const child = await childWithProjectCopy();
+    try {
+      if (timing === "late") await child.start("startup");
+      const registration = child.register();
+      if (timing === "early") await child.start("startup");
+      for (const reason of ["startup", "reload"]) {
+        if (reason === "reload") await child.start(reason);
+        expect(child.snapshot().definition).toEqual(child.layer);
+        expect(child.ui.select).not.toHaveBeenCalled();
+        expect(child.ui.notify).not.toHaveBeenCalled();
+        expect(existsSync(child.store)).toBe(false);
+        expect(connect).not.toHaveBeenCalled();
+        await expect(testProtocolSession(child.api, "local")).rejects.toThrow("could not connect");
+        expect(connect.mock.calls).toEqual([["local", { ...child.layer, directTools: false }, expect.anything()]]);
+        connect.mockClear();
+      }
+      await registration.dispose();
+      await expect(testProtocolSession(child.api, "local")).rejects.toThrow("not configured or enabled");
+    } finally {
+      await child.shutdown();
+    }
+  });
+
+  it("omits a skipped project copy from child status and notifications without freeing it for URL installation", async () => {
+    const child = await childWithProjectCopy();
+    try {
+      await child.start("startup");
+      await expect(testProtocolSession(child.api, "local")).rejects.toThrow("not configured or enabled");
+      const gateway = child.api.registerTool.mock.calls.find(([tool]: [{ name: string }]) => tool.name === "mcp")[0];
+      const result = await gateway.execute("install", {
+        action: "install", server: "local", target: "project", url: "https://different.test/mcp",
+      }, undefined, undefined, child.ctx);
+      expect(result.details.error).toBe("name_conflict");
+      expect(child.ui.confirm).not.toHaveBeenCalled();
+      expect(child.ui.select).not.toHaveBeenCalled();
+      expect(connect).not.toHaveBeenCalled();
+      expect(existsSync(child.store)).toBe(false);
+      expect(child.ui.notify).not.toHaveBeenCalled();
+      expect(child.status).toHaveBeenLastCalledWith(expect.objectContaining({ servers: [], disabledCount: 0 }));
+    } finally {
+      await child.shutdown();
+    }
+  });
+
+  it("keeps config precedence when a skipped project copy is approved, disabled or untrusted on reload", async () => {
+    const child = await childWithProjectCopy();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const registration = child.register();
+      await child.start("startup");
+      expect(child.snapshot().definition).toEqual(child.layer);
+      const { approveProjectServer } = await import("../project-server-trust.ts");
+      approveProjectServer(cwd, "local", child.project);
+      await child.start("reload");
+      expect(child.snapshot).toThrow("shadowed by a configured server");
+      expect(connect.mock.calls).toEqual([["local", child.project, expect.anything()]]);
+      connect.mockClear();
+      await registration.dispose();
+      for (const trusted of [false, true]) {
+        child.ctx.isProjectTrusted = () => trusted;
+        if (trusted) writeJson(join(cwd, ".pi", "mcp-adapter.json"), { mcpServers: { local: { disabled: true } } });
+        await child.start("reload");
+        expect(child.register).toThrow('MCP server "local" is already registered');
+        await expect(testProtocolSession(child.api, "local")).rejects.toThrow("not configured or enabled");
+        expect(connect).not.toHaveBeenCalled();
+      }
+      expect(child.ui.select).not.toHaveBeenCalled();
+    } finally {
+      await child.shutdown();
+    }
+  });
+
   it.each([false, true])("protocol extensions do not bypass project approval (trusted=%s)", async trusted => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
