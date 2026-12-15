@@ -205,7 +205,11 @@ describe("servers registered with pi.registerMcpServer()", () => {
     mcpAdapter(api);
 
     expect(() => registerMcpServer({ pi: api, name: "shared", definition: { url: "https://adapter.test/mcp" } }))
-      .toThrow('MCP server "shared" is already registered');
+      .toThrow(expect.objectContaining({
+        message: 'MCP server "shared" is already registered',
+        code: "MCP_SERVER_ALREADY_REGISTERED",
+        serverName: "shared",
+      }));
     await handlers.get("session_start")?.({}, ctx);
     await settle();
 

@@ -146,6 +146,40 @@ describe("project MCP server trust", () => {
     expect(statSync(join(home, ".pi", "agent", "mcp-project-approvals.json")).mode & 0o777).toBe(0o600);
   });
 
+  it("reuses only matching server approvals in a child TUI and still asks about project scripts", async () => {
+    const agent = join(home, ".pi", "agent");
+    const store = join(agent, "mcp-project-approvals.json");
+    writeJson(join(agent, "mcp-adapter.json"), { settings: { projectServers: "allow" } });
+    const path = join(cwd, ".mcp.json");
+    const kept = { command: "kept" };
+    writeJson(path, { mcpServers: { kept, changed: { command: "before" } } });
+    const { config, trust } = await load();
+    const loadConfig = () => config.loadMcpConfigWithSources(undefined, cwd);
+    const select = vi.fn().mockResolvedValue("Allow");
+    const tui = context({ hasUI: true, mode: "tui", ui: { select } });
+    await trust.applyProjectServerTrust(loadConfig(), tui);
+    expect(select).toHaveBeenCalledTimes(2);
+    const before = readFileSync(store, "utf8");
+
+    vi.stubEnv("PI_SUBAGENT_ID", "worker");
+    writeJson(path, {
+      mcpServers: { kept, changed: { command: "after" } },
+      scriptTools: { triage: { description: "Triage", file: "./triage.js" } },
+    });
+    select.mockClear().mockResolvedValue("Don't allow");
+    const result = await trust.applyProjectServerTrust(loadConfig(), tui);
+    expect(result.config.mcpServers.kept).toEqual(kept);
+    expect(result.config.mcpServers.changed.disabled).toBe(true);
+    expect(result.blockedServers.get("changed")?.reason).toBe("approval-required");
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(select).toHaveBeenCalledWith(expect.stringContaining("Allow project script tool “triage”"), expect.any(Array));
+    expect(result.blockedScriptTools?.get("triage")?.reason).toBe("denied");
+    expect(readFileSync(store, "utf8")).toBe(before);
+
+    const untrusted = await trust.applyProjectServerTrust(loadConfig(), { ...tui, isProjectTrusted: () => false });
+    expect(untrusted.blockedServers.get("kept")?.reason).toBe("untrusted");
+  });
+
   it.skipIf(!caseInsensitiveFs)("keeps an approval when the same project folder is opened with different casing", async () => {
     writeJson(join(cwd, ".mcp.json"), { mcpServers: { local: { command: "node", args: ["one.js"] } } });
     const differentlyCased = join(root, "PROJECT");

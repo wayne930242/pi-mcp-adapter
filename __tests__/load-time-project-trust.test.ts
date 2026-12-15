@@ -9,7 +9,7 @@ const testProtocolSession = (pi: any, name: string) => {
   return protocol.connect(name);
 };
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -126,6 +126,37 @@ describe("load-time initialization with project server overrides", () => {
     await vi.waitFor(() => expect(connected()).toContain("equibles"));
 
     await pi.handlers.get("session_shutdown")?.({ type: "session_shutdown" });
+  });
+
+  it.each([undefined, "allow"])("skips unapproved servers at child TUI startup and reload (flag=%s)", async flag => {
+    vi.stubEnv("PI_SUBAGENT_ID", "child");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const agent = join(root, "home", ".pi", "agent");
+    writeJson(join(root, "home", ".config", "mcp", "mcp.json"), { settings: { projectServers: "allow" } });
+    const { default: mcpAdapter, registerMcpServer } = await import("../index.ts");
+    const pi = createPi();
+    pi.api.getFlag.mockImplementation((name: string) => name === "mcp-project-servers" ? flag : undefined);
+    const select = vi.fn(async () => "Allow");
+    mcpAdapter(pi.api);
+    try {
+      for (const reason of ["startup", "reload"]) {
+        await pi.handlers.get("session_start")?.({ type: "session_start", reason }, {
+          cwd, hasUI: true, mode: "tui", isProjectTrusted: () => true, modelRegistry: {},
+          ui: { select, notify: vi.fn(), setStatus: vi.fn() },
+        });
+        await expect(testProtocolSession(pi.api, "equibles")).rejects.toThrow("not configured or enabled");
+        expect(select).not.toHaveBeenCalled();
+        expect(existsSync(join(agent, "mcp-project-approvals.json"))).toBe(false);
+        const connected = connect.mock.calls.map(call => call[0]);
+        expect(connected).toContain("always");
+        expect(connected).not.toContain("equibles");
+        expect(() => registerMcpServer({ pi: pi.api, name: "equibles", definition: { command: "other" } }))
+          .toThrow('MCP server "equibles" is already registered');
+      }
+    } finally {
+      await pi.handlers.get("session_shutdown")?.({ type: "session_shutdown" });
+    }
   });
 
   it.each([false, true])("protocol extensions do not bypass project approval (trusted=%s)", async trusted => {

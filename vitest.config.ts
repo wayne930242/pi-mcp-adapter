@@ -15,6 +15,8 @@ export default defineConfig({
       // so neither the real HOME nor an inherited agent-dir override reaches the tests.
       HOME: testHome,
       PI_CODING_AGENT_DIR: "",
+      // Tests run as a main session unless they explicitly launch a subagent scenario.
+      PI_SUBAGENT_ID: "",
       PI_MCP_ADAPTER_TEST_AUTH_STORE: "memory",
       // Cache tests opt in explicitly to keep existing tests platform-neutral.
       PI_MCP_ADAPTER_DISABLE_AUTH_CACHE: "1",

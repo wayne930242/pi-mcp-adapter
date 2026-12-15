@@ -268,10 +268,18 @@ describe("runtime MCP server registration", () => {
 
     const request = { version: 1, name: "configured", definition: { url: "https://other.test/mcp" } } as any;
     expect(() => events.emit(MCP_RUNTIME_REGISTER_EVENT, request)).not.toThrow();
-    expect(request.result).toMatchObject({
+    expect(request.result).toMatchObject({ ok: false, error: expect.any(Error) });
+    expect(request.result.error.message).toBe('MCP server "configured" is already registered');
+    expect({ ...request.result.error }).toEqual({ code: "MCP_SERVER_ALREADY_REGISTERED", serverName: "configured" });
+
+    const invalid = { ...request, definition: null, result: undefined };
+    events.emit(MCP_RUNTIME_REGISTER_EVENT, invalid);
+    expect(invalid.result).toMatchObject({
       ok: false,
-      error: expect.objectContaining({ message: 'MCP server "configured" is already registered' }),
+      error: expect.objectContaining({ message: 'MCP server definition for "configured" must be an object' }),
     });
+    expect(invalid.result).not.toHaveProperty("error.code");
+    expect(invalid.result).not.toHaveProperty("error.serverName");
   });
 
   it("leaves a prefilled event result untouched", async () => {
@@ -422,7 +430,11 @@ describe("runtime MCP server registration", () => {
       .toThrow('MCP server "configured" is already registered');
     registerMcpServer({ pi: api, name: "plugin-a", definition: { url: "https://a.test/mcp" } });
     expect(() => registerMcpServer({ pi: api, name: "plugin-a", definition: { url: "https://b.test/mcp" } }))
-      .toThrow('MCP server "plugin-a" is already registered');
+      .toThrow(expect.objectContaining({
+        message: 'MCP server "plugin-a" is already registered',
+        code: "MCP_SERVER_ALREADY_REGISTERED",
+        serverName: "plugin-a",
+      }));
   });
 
   it("queues pre-init registrations and drains them when init completes", async () => {
