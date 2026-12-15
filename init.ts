@@ -241,6 +241,7 @@ export async function initializeMcp(
     failureMessages,
     approvedToolCalls,
     blockedProjectServers: trustResult.blockedServers,
+    ...(trustResult.skippedProjectServers ? { skippedProjectServers: trustResult.skippedProjectServers } : {}),
     blockedScriptTools: trustResult.blockedScriptTools ?? new Map(),
     ...(loadedConfig !== undefined ? { scriptToolLoadIssues: loadedScriptToolIssues(loadedConfig) } : {}),
     approvedServers: new Map(),

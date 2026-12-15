@@ -587,6 +587,8 @@ export interface LoadedMcpConfig {
 interface ImportedServerSource {
   path: string;
   scope: "user" | "project";
+  /** The project OpenCode entry overlays a user entry of the same name. */
+  alsoUser?: boolean;
 }
 
 interface LoadedHostConfig {
@@ -599,15 +601,22 @@ interface LoadedHostConfig {
 export const MCP_CONFIG_SOURCE_METADATA = Symbol.for("pi-mcp-adapter/config-source-metadata");
 
 export function loadMcpConfig(overridePath?: string, cwd = process.cwd()): McpConfig {
-  const loaded = loadMcpConfigWithSources(overridePath, cwd);
+  // Record name ownership during the same read as the merge. Never rebuild a fallback definition.
+  const reserved = new Set<string>();
+  const loaded = loadConfigSources(overridePath, cwd, reserved);
+  const projectOnlyServers = new Set([...loaded.projectServers.keys()].filter(name => !reserved.has(name)));
   Object.defineProperty(loaded.config, MCP_CONFIG_SOURCE_METADATA, {
-    value: { projectServers: loaded.projectServers, projectScriptTools: loaded.projectScriptTools, scriptToolIssues: loaded.scriptToolIssues, projectServerPolicy: loaded.projectServerPolicy },
+    value: { projectOnlyServers, projectServers: loaded.projectServers, projectScriptTools: loaded.projectScriptTools, scriptToolIssues: loaded.scriptToolIssues, projectServerPolicy: loaded.projectServerPolicy },
     enumerable: false,
   });
   return loaded.config;
 }
 
 export function loadMcpConfigWithSources(overridePath?: string, cwd = process.cwd()): LoadedMcpConfig {
+  return loadConfigSources(overridePath, cwd);
+}
+
+function loadConfigSources(overridePath: string | undefined, cwd: string, reserved?: Set<string>): LoadedMcpConfig {
   const sourceSpecs = getConfigSources(overridePath, cwd);
   const hostConfigDiscovery = getConfiguredHostConfigDiscovery(overridePath, cwd);
   const projectServers = new Map<string, ProjectServerSource>();
@@ -620,7 +629,7 @@ export function loadMcpConfigWithSources(overridePath?: string, cwd = process.cw
   // discovery cannot override a shared or adapter-owned definition, and all normal
   // URL-bound credential stripping remains in mergeServerMaps.
   const discoveredHost = !isExclusiveConfigMode() && hostConfigDiscovery === "on"
-    ? loadDiscoveredHostConfigs(cwd)
+    ? loadDiscoveredHostConfigs(cwd, reserved)
     : { config: { mcpServers: {} }, serverSources: new Map<string, ImportedServerSource>() };
   let config: McpConfig = discoveredHost.config;
 
@@ -635,6 +644,12 @@ export function loadMcpConfigWithSources(overridePath?: string, cwd = process.cw
     if (!loaded) continue;
     // Read here, because expandImports and mergeConfigs keep only the config's own keys.
     scriptToolIssues.push(...loaded.scriptToolIssues ?? []);
+    // Remember user definitions and explicit disables even if a later project file replaces them.
+    if (reserved) {
+      for (const [name, entry] of Object.entries(loaded.mcpServers)) {
+        if (source.scope === "global" || isServerDisabled(entry)) reserved.add(name);
+      }
+    }
     // Pi replaces a global entry that the project file redefines; mergeServerMaps would merge fields.
     if (source.id === "pi-mcp-global") {
       for (const name of piProjectNames) delete loaded.mcpServers[name];
@@ -661,6 +676,7 @@ export function loadMcpConfigWithSources(overridePath?: string, cwd = process.cw
     }
     for (const [name, importedSource] of expandedImport.serverSources) {
       if (importedSource.scope === "project") projectServers.set(name, { path: importedSource.path });
+      if (source.scope === "global" && (importedSource.scope === "user" || importedSource.alsoUser)) reserved?.add(name);
     }
     // A later file's entry replaces the whole entry, so the file that set it last decides its scope.
     for (const name of Object.keys(expanded.scriptTools ?? {})) {
@@ -676,8 +692,9 @@ export function loadMcpConfigWithSources(overridePath?: string, cwd = process.cw
 
   const packageConfig = loadPackageMcpConfigs(cwd);
   const pluginConfig = loadAgentPluginConfigs(config.settings?.agentPluginPaths, cwd);
-  if (projectAgentPluginSource) {
-    for (const name of Object.keys(pluginConfig.mcpServers)) projectServers.set(name, projectAgentPluginSource);
+  for (const name of Object.keys(pluginConfig.mcpServers)) {
+    if (projectAgentPluginSource) projectServers.set(name, projectAgentPluginSource);
+    else reserved?.add(name);
   }
   const packageServers = Object.fromEntries(
     Object.entries(packageConfig.mcpServers).filter(([name]) => !Object.hasOwn(pluginConfig.mcpServers, name)),
@@ -685,6 +702,7 @@ export function loadMcpConfigWithSources(overridePath?: string, cwd = process.cw
   for (const name of Object.keys(packageServers)) {
     const source = packageConfig.serverSources.get(name);
     if (source?.scope === "project") projectServers.set(name, { path: source.settingsPath });
+    else reserved?.add(name);
   }
   const higherPrecedenceConfig = mergeConfigs(
     { mcpServers: packageServers },
@@ -692,8 +710,9 @@ export function loadMcpConfigWithSources(overridePath?: string, cwd = process.cw
   );
   const claudePluginServers = new Set<string>();
   const mergedConfig = mergeClaudePluginMcpDefaults(config.claudePlugins, higherPrecedenceConfig, cwd, claudePluginServers);
-  if (projectClaudePluginSource) {
-    for (const name of claudePluginServers) projectServers.set(name, projectClaudePluginSource);
+  for (const name of claudePluginServers) {
+    if (projectClaudePluginSource) projectServers.set(name, projectClaudePluginSource);
+    else reserved?.add(name);
   }
   return {
     config: stripProjectProviderAuth(mergedConfig, projectServers),
@@ -767,7 +786,7 @@ function getConfiguredHostConfigDiscovery(overridePath?: string, cwd = process.c
   return configured;
 }
 
-function loadDiscoveredHostConfigs(cwd: string): LoadedHostConfig {
+function loadDiscoveredHostConfigs(cwd: string, reserved?: Set<string>): LoadedHostConfig {
   let config: McpConfig = { mcpServers: {} };
   const serverSources = new Map<string, ImportedServerSource>();
   for (const importKind of Object.keys(IMPORT_PATHS) as ImportKind[]) {
@@ -778,8 +797,9 @@ function loadDiscoveredHostConfigs(cwd: string): LoadedHostConfig {
       mcpServers: servers,
     });
     for (const name of Object.keys(servers)) {
-      const source = imported.serverSources.get(name);
-      if (source?.scope === "project" || !serverSources.has(name)) serverSources.set(name, source ?? imported.source);
+      const source = imported.serverSources.get(name) ?? imported.source;
+      if (source.scope === "user" || source.alsoUser) reserved?.add(name);
+      if (source.scope === "project" || !serverSources.has(name)) serverSources.set(name, source);
     }
   }
   return { config, serverSources };
@@ -1267,7 +1287,8 @@ function loadImportedConfig(
           }));
           merged = mergeOpenCodeConfigs(merged, { ...imported, mcp: normalized });
           for (const [name, entry] of Object.entries(normalized)) {
-            serverSources.set(name, source);
+            const alsoUser = source.scope === "project" && serverSources.get(name)?.scope === "user";
+            serverSources.set(name, alsoUser ? { ...source, alsoUser } : source);
             if (!isRecord(entry)) continue;
             const keys = keySources.get(name) ?? new Map<string, string>();
             for (const key of Object.keys(entry)) keys.set(key, path);

@@ -823,6 +823,13 @@ function buildMcpPanelCallbacks(
   };
 }
 
+function panelServerProvenance(state: McpExtensionState, configPath: string | undefined, cwd: string) {
+  const provenance = getServerProvenance(configPath, cwd);
+  // A same-named runtime server does not belong to the skipped project's file.
+  for (const name of state.skippedProjectServers?.keys() ?? []) provenance.delete(name);
+  return provenance;
+}
+
 export async function openMcpPanel(
   state: McpExtensionState,
   pi: ExtensionAPI,
@@ -849,7 +856,7 @@ export async function openMcpPanel(
   const config = state.config;
   const cache = withSessionMetadata(loadMetadataCache(), config, state.sessionMetadata);
   const configPath = pi.getFlag("mcp-config") as string | undefined ?? configOverridePath;
-  const provenanceMap = getServerProvenance(configPath, ctx.cwd);
+  const provenanceMap = panelServerProvenance(state, configPath, ctx.cwd);
   const { lines: noticeLines, fingerprint } = buildSharedConfigNoticeLines(configPath, ctx.cwd);
 
   let overlayHandle: OverlayHandle | undefined;
@@ -892,6 +899,8 @@ export async function openMcpPanel(
                 }
               }
             }
+            // Runtime entries are proxy-only; never copy them into a project override or replace them in memory.
+            for (const name of state.skippedProjectServers?.keys() ?? []) result.changes.delete(name);
             if (!result.cancelled && result.changes.size > 0) {
               const before = loadMcpConfig(configPath, ctx.cwd);
               writeDirectToolsConfig(result.changes, provenanceMap, config, () => {
@@ -962,7 +971,7 @@ export async function openMcpAuthPanel(
 
   const cache = loadMetadataCache();
   const configPath = pi.getFlag("mcp-config") as string | undefined ?? configOverridePath;
-  const provenanceMap = getServerProvenance(configPath, ctx.cwd);
+  const provenanceMap = panelServerProvenance(state, configPath, ctx.cwd);
   let overlayHandle: OverlayHandle | undefined;
   const callbacks = buildMcpPanelCallbacks(state, config, ctx, () => overlayHandle);
   const { createMcpPanel } = await import("./mcp-panel.ts");

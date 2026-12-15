@@ -32,6 +32,8 @@ interface ApprovalStore {
 export interface ProjectTrustResult {
   config: McpConfig;
   blockedServers: Map<string, ProjectServerBlock>;
+  /** @internal Names and URLs reserved for install conflict checks, not session registrations. */
+  skippedProjectServers?: ReadonlyMap<string, string | undefined>;
   /** Project script tools left out of `config.scriptTools`, by name. */
   blockedScriptTools?: Map<string, ProjectServerBlock>;
 }
@@ -64,7 +66,9 @@ export function describeBlockedScriptTool(name: string, block: ProjectServerBloc
 }
 
 type ConfigWithSourceMetadata = McpConfig & {
-  [MCP_CONFIG_SOURCE_METADATA]?: Pick<LoadedMcpConfig, "projectServers" | "projectScriptTools" | "scriptToolIssues" | "projectServerPolicy">;
+  [MCP_CONFIG_SOURCE_METADATA]?: Pick<LoadedMcpConfig, "projectServers" | "projectScriptTools" | "scriptToolIssues" | "projectServerPolicy"> & {
+    projectOnlyServers?: ReadonlySet<string>;
+  };
 };
 
 function asLoadedConfig(config: McpConfig): LoadedMcpConfig {
@@ -263,6 +267,10 @@ function describeServer(definition: ServerDefinition): string {
   return "(no command or endpoint)";
 }
 
+function isChildTui(ctx: Pick<ExtensionContext, "mode">): boolean {
+  return ctx.mode === "tui" && Boolean(process.env.PI_SUBAGENT_ID);
+}
+
 export async function applyProjectServerTrust(
   loaded: LoadedMcpConfig,
   ctx: Pick<ExtensionContext, "cwd" | "hasUI" | "mode" | "ui" | "isProjectTrusted">,
@@ -279,7 +287,7 @@ export async function applyProjectServerTrust(
   const interactive = ctx.hasUI && ctx.mode === "tui";
   const allowUnapproved = options.allowUnapproved === true || (!interactive && loaded.projectServerPolicy === "allow");
   // A child TUI can reuse server approvals, but neither prompt nor inherit a blanket grant.
-  const childTui = ctx.mode === "tui" && Boolean(process.env.PI_SUBAGENT_ID);
+  const childTui = isChildTui(ctx);
   const projectRoot = projectApprovalScope(ctx.cwd);
   const approvals = loadApprovals();
 
@@ -342,7 +350,23 @@ export function applyProjectServerTrustToConfig(
   ctx: Pick<ExtensionContext, "cwd" | "hasUI" | "mode" | "ui" | "isProjectTrusted">,
   options: { allowUnapproved?: boolean } = {},
 ): Promise<ProjectTrustResult> {
-  return applyProjectServerTrust(asLoadedConfig(config), ctx, options);
+  const projectOnly = (config as ConfigWithSourceMetadata)[MCP_CONFIG_SOURCE_METADATA]?.projectOnlyServers;
+  const gated = applyProjectServerTrust(asLoadedConfig(config), ctx, options);
+  if (!projectOnly?.size || !isChildTui(ctx)) return gated;
+
+  // The gate reports every block. Only the child session drops unapproved project-only copies
+  // before startup, so neither a disabled placeholder nor a stale block shadows a runtime server.
+  return gated.then(result => {
+    const skipped = new Map<string, string | undefined>();
+    for (const [name, block] of result.blockedServers) {
+      if (block.reason !== "approval-required" || !projectOnly.has(name)) continue;
+      skipped.set(name, result.config.mcpServers[name]?.url);
+      delete result.config.mcpServers[name];
+      result.blockedServers.delete(name);
+    }
+    if (skipped.size) result.skippedProjectServers = skipped;
+    return result;
+  });
 }
 
 /** Remove project-derived servers and script tools before an ExtensionContext exists. */

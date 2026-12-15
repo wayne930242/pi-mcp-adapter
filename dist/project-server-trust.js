@@ -225,6 +225,9 @@ function describeServer(definition) {
         return definition.socket;
     return "(no command or endpoint)";
 }
+function isChildTui(ctx) {
+    return ctx.mode === "tui" && Boolean(process.env.PI_SUBAGENT_ID);
+}
 export async function applyProjectServerTrust(loaded, ctx, options = {}) {
     const config = { ...loaded.config, mcpServers: { ...loaded.config.mcpServers } };
     const blockedServers = new Map();
@@ -237,7 +240,7 @@ export async function applyProjectServerTrust(loaded, ctx, options = {}) {
     const interactive = ctx.hasUI && ctx.mode === "tui";
     const allowUnapproved = options.allowUnapproved === true || (!interactive && loaded.projectServerPolicy === "allow");
     // A child TUI can reuse server approvals, but neither prompt nor inherit a blanket grant.
-    const childTui = ctx.mode === "tui" && Boolean(process.env.PI_SUBAGENT_ID);
+    const childTui = isChildTui(ctx);
     const projectRoot = projectApprovalScope(ctx.cwd);
     const approvals = loadApprovals();
     for (const [name, source] of loaded.projectServers) {
@@ -295,7 +298,25 @@ export async function applyProjectServerTrust(loaded, ctx, options = {}) {
     return { config, blockedServers, blockedScriptTools };
 }
 export function applyProjectServerTrustToConfig(config, ctx, options = {}) {
-    return applyProjectServerTrust(asLoadedConfig(config), ctx, options);
+    const projectOnly = config[MCP_CONFIG_SOURCE_METADATA]?.projectOnlyServers;
+    const gated = applyProjectServerTrust(asLoadedConfig(config), ctx, options);
+    if (!projectOnly?.size || !isChildTui(ctx))
+        return gated;
+    // The gate reports every block. Only the child session drops unapproved project-only copies
+    // before startup, so neither a disabled placeholder nor a stale block shadows a runtime server.
+    return gated.then(result => {
+        const skipped = new Map();
+        for (const [name, block] of result.blockedServers) {
+            if (block.reason !== "approval-required" || !projectOnly.has(name))
+                continue;
+            skipped.set(name, result.config.mcpServers[name]?.url);
+            delete result.config.mcpServers[name];
+            result.blockedServers.delete(name);
+        }
+        if (skipped.size)
+            result.skippedProjectServers = skipped;
+        return result;
+    });
 }
 /** Remove project-derived servers and script tools before an ExtensionContext exists. */
 export function excludeProjectServersAtLoadTime(loadedOrConfig) {

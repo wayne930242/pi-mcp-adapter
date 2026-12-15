@@ -2425,6 +2425,16 @@ function installMcpAdapter(pi: ExtensionAPI, options: McpAdapterOptions) {
     );
     const serverName = requestedName?.trim() || matchingUrl?.[0] || normalized.serverName;
     const existing = targetState.config.mcpServers[serverName];
+    // A skipped name is free for a session registration, not for overwriting or approving the file.
+    const skipped = targetState.skippedProjectServers;
+    const matchesSkippedUrl = skipped && !requestedName && !matchingUrl && [...skipped.values()]
+      .some(url => url && installParsing.canonicalMcpServerUrl(url) === normalized.url);
+    if (!existing && (skipped?.has(serverName) || matchesSkippedUrl)) {
+      return {
+        content: [{ type: "text" as const, text: "MCP installation conflicts with a project server that requires approval in the main session." }],
+        details: { mode: "install", error: "name_conflict", server: serverName, url: normalized.url },
+      };
+    }
     if (existing && installParsing.canonicalMcpServerUrl(existing.url ?? "") !== normalized.url) {
       return {
         content: [{ type: "text" as const, text: `MCP server name "${serverName}" is already configured with a different endpoint.` }],
