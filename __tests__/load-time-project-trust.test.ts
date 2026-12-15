@@ -215,6 +215,9 @@ describe("load-time initialization with project server overrides", () => {
   it("omits a skipped project copy from child status and notifications without freeing it for URL installation", async () => {
     const child = await childWithProjectCopy();
     try {
+      writeJson(join(cwd, ".mcp.json"), { mcpServers: {
+        local: child.project, hidden: { url: "https://other.test:443/mcp" },
+      } });
       await child.start("startup");
       await expect(testProtocolSession(child.api, "local")).rejects.toThrow("not configured or enabled");
       const gateway = child.api.registerTool.mock.calls.find(([tool]: [{ name: string }]) => tool.name === "mcp")[0];
@@ -222,6 +225,11 @@ describe("load-time initialization with project server overrides", () => {
         action: "install", server: "local", target: "project", url: "https://different.test/mcp",
       }, undefined, undefined, child.ctx);
       expect(result.details.error).toBe("name_conflict");
+      const implicit = await gateway.execute("install", {
+        action: "install", target: "project", url: "https://other.test/mcp",
+      }, undefined, undefined, child.ctx);
+      expect(implicit.details.error).toBe("name_conflict");
+      expect(JSON.stringify(implicit)).not.toContain("hidden");
       expect(child.ui.confirm).not.toHaveBeenCalled();
       expect(child.ui.select).not.toHaveBeenCalled();
       expect(connect).not.toHaveBeenCalled();
