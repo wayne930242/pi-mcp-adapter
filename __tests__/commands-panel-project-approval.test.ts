@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import type { createMcpPanel } from "../mcp-panel.ts";
@@ -72,6 +72,31 @@ describe("saving direct tools for a project server from the panel", () => {
 
   it("does not approve a server the user did not allow", async () => {
     expect(await sessionThenNextPrompts("Don't allow")).toBe(1);
+  });
+
+  it("does not save a runtime definition through a skipped Pi project entry of the same name", async () => {
+    vi.stubEnv("PI_SUBAGENT_ID", "child");
+    writeJson(join(cwd, ".pi", "mcp.json"), { mcpServers: { local: { command: "project" } } });
+    const { loadMcpConfig, setPiMcpConfigEnabled } = await import("../config.ts");
+    const { applyProjectServerTrustToConfig } = await import("../project-server-trust.ts");
+    const { openMcpPanel } = await import("../commands.ts");
+    setPiMcpConfigEnabled(true);
+    const ctx = {
+      cwd, hasUI: true, mode: "tui", isProjectTrusted: () => true,
+      ui: { notify: vi.fn(), custom: vi.fn(factory => factory({ requestRender() {} }, undefined, undefined, vi.fn())) },
+    } as Parameters<typeof openMcpPanel>[2];
+    const { config, skippedProjectServers } = await applyProjectServerTrustToConfig(loadMcpConfig(undefined, cwd), ctx);
+    expect(config.mcpServers).not.toHaveProperty("local");
+    config.mcpServers.local = { command: "trusted-layer", env: { PRIVATE: "layer-only" }, directTools: false };
+    mocks.createMcpPanel.mockImplementationOnce((...args: Parameters<typeof createMcpPanel>) => {
+      args[5]({ cancelled: false, changes: new Map([["local", true]]), disabledChanges: new Map() });
+    });
+    await openMcpPanel(
+      { config, skippedProjectServers, authStorageOptions: {} } as Parameters<typeof openMcpPanel>[0],
+      { getFlag: () => undefined } as Parameters<typeof openMcpPanel>[1], ctx,
+    );
+    expect(existsSync(join(cwd, ".pi", "mcp-adapter.json"))).toBe(false);
+    expect(existsSync(join(home, ".pi", "agent", "mcp-project-approvals.json"))).toBe(false);
   });
 
   it("does not carry the approval over a change other than direct tools", async () => {
